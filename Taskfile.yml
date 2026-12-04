@@ -45,10 +45,12 @@ tasks:
           echo "Error: no git remote points at osiris-ratings/pgstream"
           exit 1
         fi
-        git fetch --quiet "$REMOTE" 'refs/tags/*-baselayer.*:refs/tags/*-baselayer.*'
+        REMOTE_TAGS=$(git ls-remote --tags --refs "$REMOTE" "refs/tags/${UPSTREAM}-baselayer.*" \
+          | sed 's#.*refs/tags/##')
 
-        # Find the next baselayer pre-release number
-        LAST=$(git tag --list "${UPSTREAM}-baselayer.*" --sort=-v:refname | head -1)
+        # Find the next baselayer pre-release number, across local and remote tags
+        LAST=$({ git tag --list "${UPSTREAM}-baselayer.*"; echo "$REMOTE_TAGS"; } \
+          | grep . | sort -V | tail -1 || true)
         if [ -z "$LAST" ]; then
           NEXT=1
         else
