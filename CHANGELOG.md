@@ -11,6 +11,8 @@ is built on, then the fork's own release number.
 
 ## [Unreleased]
 
+## [1.6.0-baselayer.1] - 2026-12-04
+
 ### Fixed
 
 - **An insert into a table with a deferrable unique constraint no longer stops
