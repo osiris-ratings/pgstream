@@ -1,0 +1,35 @@
+# Changelog
+
+Changes the Baselayer fork ([osiris-ratings/pgstream](https://github.com/osiris-ratings/pgstream))
+makes on top of upstream [xataio/pgstream](https://github.com/xataio/pgstream).
+Upstream's own changes are in its
+[release notes](https://github.com/xataio/pgstream/releases).
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+Versions are `<upstream version>-baselayer.<n>`: the upstream release the fork
+is built on, then the fork's own release number.
+
+## [Unreleased]
+
+### Fixed
+
+- **An insert into a table with a deferrable unique constraint no longer stops
+  replication.** With `on_conflict_action: "nothing"` the Postgres writer
+  emitted a targetless `ON CONFLICT DO NOTHING`, which Postgres refuses on such
+  a table (SQLSTATE 55000), and the retrier retried the refusal without end.
+  The insert now names the primary key as its conflict target, and a failed
+  precondition is dropped instead of retried. An insert that conflicts on a
+  unique index other than the primary key is now a constraint violation,
+  dropped and logged, where it was skipped silently before.
+- **Each DDL statement is replayed once per source transaction.** The event
+  trigger emits a migration's whole multi-statement body once per DDL command
+  it runs; every copy was replayed, each in its own transaction. Copies are now
+  recognized by the source transaction id, which needs wal2json's
+  `include_xids`. Proposed upstream as
+  [xataio/pgstream#1273](https://github.com/xataio/pgstream/pull/1273).
+
+### Added
+
+- **Release packaging for the fork.** `task release` cuts
+  `v<upstream>-baselayer.<n>`; the release workflow publishes archives and a
+  `.deb` that installs `/usr/bin/pgstream` and `/usr/bin/pgstream-update`.

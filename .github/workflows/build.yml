@@ -3,16 +3,15 @@ on:
   push:
     branches:
       - main
+      - baselayer
       - v0.9.x
-    tags:
-      - "**"
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     branches:
       - "**"
+# Releases are cut by .github/workflows/release.yaml (Baselayer fork).
 permissions:
-  contents: write
-  packages: write
+  contents: read
 jobs:
   test:
     name: test
@@ -128,111 +127,3 @@ jobs:
             exit 1
           fi
 
-  release:
-    runs-on: ubuntu-latest
-    needs: [test, integration-test, lint, license-check]
-    if: startsWith(github.ref, 'refs/tags/')
-    permissions:
-      contents: write # create the GitHub release and upload artifacts
-      packages: write # push images to ghcr.io
-      id-token: write # request the OIDC token used to sign attestations
-      attestations: write # write GitHub artifact attestations
-      artifact-metadata: write # create the artifact metadata storage records that accompany attestations
-    env:
-      DOCKER_CLI_EXPERIMENTAL: "enabled"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - run: git fetch --force --tags
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.repository_owner }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up Go
-        uses: actions/setup-go@v7
-        with:
-          go-version-file: "go.mod"
-
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v7
-        with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: release --clean
-        env:
-          # We use two github tokens here:
-          # * The actions-bound `GITHUB_TOKEN` with permissions to write packages.
-          # * The org level `GIT_TOKEN` to be able to publish the brew tap file.
-          # See: https://goreleaser.com/errors/resource-not-accessible-by-integration/
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAP_GITHUB_TOKEN: ${{ secrets.GIT_TOKEN }}
-          GITHUB_USERNAME: ${{ github.repository_owner }}
-          DOCKER_USERNAME: ghcr.io/${{ github.repository_owner }}
-
-      - name: Stage release binaries
-        run: |
-          set -euo pipefail
-          mkdir -p dist/release
-          jq -r '.[]
-                 | select(.name | test("^pgstream\\.[a-z]+\\."))
-                 | [.path, .name] | @tsv' \
-            dist/artifacts.json \
-            | while IFS=$'\t' read -r path name; do
-                cp "$path" "dist/release/$name"
-              done
-          if [ -z "$(ls -A dist/release)" ]; then
-            echo "no binaries matched; artifacts.json contained:"
-            jq -r '.[] | "\(.type)\t\(.name)"' dist/artifacts.json
-            exit 1
-          fi
-          ls -1 dist/release
-
-      # Signed build provenance for the released binaries/archives.
-      - name: Attest release artifacts
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: "dist/release/pgstream.*"
-
-      # Resolve the pushed multi-arch manifest digest so the image attestations
-      # cover the exact content (image tags have no "v" prefix).
-      - name: Resolve image digest
-        id: image
-        run: |
-          NAME="ghcr.io/${{ github.repository_owner }}/pgstream"
-          DIGEST="$(docker buildx imagetools inspect "${NAME}:${GITHUB_REF_NAME#v}" --format '{{.Manifest.Digest}}')"
-          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
-
-      # Signed build provenance for the container image, pushed to ghcr.io.
-      - name: Attest container image provenance
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-name: ${{ steps.image.outputs.name }}
-          subject-digest: ${{ steps.image.outputs.digest }}
-          push-to-registry: true
-
-      # Generate an SPDX SBOM for the image (anchore/sbom-action manages syft
-      # internally) and attach it as a signed attestation, pushed to ghcr.io.
-      - name: Generate container image SBOM
-        uses: anchore/sbom-action@v0
-        with:
-          image: ${{ steps.image.outputs.name }}@${{ steps.image.outputs.digest }}
-          format: spdx-json
-          output-file: pgstream.image.sbom.spdx.json
-
-      - name: Attest container image SBOM
-        uses: actions/attest@v4.2.2
-        with:
-          subject-name: ${{ steps.image.outputs.name }}
-          subject-digest: ${{ steps.image.outputs.digest }}
-          sbom-path: pgstream.image.sbom.spdx.json
-          push-to-registry: true

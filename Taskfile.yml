@@ -1,0 +1,164 @@
+version: "3"
+
+# Release tasks for the Baselayer fork. Building, testing and linting stay in
+# the Makefile, as upstream has them.
+
+tasks:
+  release:
+    desc: Create a new Baselayer release
+    summary: |
+      Auto-detects the upstream pgstream version (latest vX.Y.Z tag reachable
+      from HEAD) and the next baselayer pre-release number, producing a tag
+      like v1.6.0-baselayer.3.
+
+      Validates the working tree is clean, updates CHANGELOG.md to stamp
+      the [Unreleased] section, commits, tags, and prints push instructions.
+
+      Upstream's tags are not pushed to osiris-ratings/pgstream, so fetch
+      them first: git fetch upstream --tags
+
+      Usage:
+        task release
+    silent: true
+    preconditions:
+      - sh: '[ -z "$(git status --porcelain)" ]'
+        msg: "Working tree is not clean. Commit or stash changes first."
+      - sh: grep -q '## \[Unreleased\]' CHANGELOG.md
+        msg: "CHANGELOG.md has no [Unreleased] section"
+    cmds:
+      - |
+        set -euo pipefail
+
+        # Find the latest upstream tag (vX.Y.Z without pre-release suffix) reachable from HEAD
+        UPSTREAM=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --merged HEAD --sort=-v:refname \
+          | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+        if [ -z "$UPSTREAM" ]; then
+          echo "Error: no upstream vX.Y.Z tag found reachable from HEAD"
+          echo "Fetch them: git fetch upstream --tags"
+          exit 1
+        fi
+
+        # The remote that is the Baselayer repository, and its release tags:
+        # another checkout may have cut releases this one has not seen.
+        REMOTE=$(git remote -v | awk '/osiris-ratings\/pgstream(\.git)? \(push\)/ {print $1; exit}')
+        if [ -z "$REMOTE" ]; then
+          echo "Error: no git remote points at osiris-ratings/pgstream"
+          exit 1
+        fi
+        git fetch --quiet "$REMOTE" 'refs/tags/*-baselayer.*:refs/tags/*-baselayer.*'
+
+        # Find the next baselayer pre-release number
+        LAST=$(git tag --list "${UPSTREAM}-baselayer.*" --sort=-v:refname | head -1)
+        if [ -z "$LAST" ]; then
+          NEXT=1
+        else
+          PREV_NUM=${LAST##*baselayer.}
+          NEXT=$((PREV_NUM + 1))
+        fi
+
+        VERSION="${UPSTREAM#v}-baselayer.${NEXT}"
+        TAG="v${VERSION}"
+        BRANCH=$(git rev-parse --abbrev-ref HEAD)
+
+        echo "Upstream base: ${UPSTREAM}"
+        echo "Release tag:   ${TAG}"
+        echo "Branch:        ${BRANCH}"
+        echo ""
+
+        # Confirm
+        printf "Proceed? [y/N] "
+        read -r CONFIRM
+        if [ "$CONFIRM" != "y" ] && [ "$CONFIRM" != "Y" ]; then
+          echo "Aborted."
+          exit 1
+        fi
+
+        DATE=$(date +%Y-%m-%d)
+
+        # Stamp CHANGELOG
+        python3 -c "
+        f=open('CHANGELOG.md'); c=f.read(); f.close()
+        c=c.replace('## [Unreleased]','## [Unreleased]\n\n## [${VERSION}] - ${DATE}',1)
+        f=open('CHANGELOG.md','w'); f.write(c); f.close()
+        "
+
+        # Commit and tag
+        git add CHANGELOG.md
+        git commit -m "Release ${TAG}"
+        git tag -a "${TAG}" -m "Release ${TAG} (based on ${UPSTREAM})"
+
+        echo ""
+        echo "Release ${TAG} tagged locally."
+        echo "Push to trigger the release workflow:"
+        echo ""
+        echo "  git push ${REMOTE} ${BRANCH} ${TAG}"
+        echo ""
+        echo "Push that one tag, not --tags: upstream's tags would start"
+        echo "upstream's own release workflow at each of their commits."
+
+  release:dry-run:
+    desc: Test the release build locally (no publish)
+    summary: |
+      Validates the goreleaser config and snapshot-builds every artifact,
+      the .deb included, into dist/. Nothing is published.
+    silent: true
+    cmds:
+      - |
+        set -euo pipefail
+        if ! command -v goreleaser >/dev/null 2>&1; then
+          echo "goreleaser not found. Install: brew install goreleaser"
+          exit 1
+        fi
+        echo "Validating goreleaser config..."
+        goreleaser check
+        echo ""
+        echo "Snapshot build..."
+        goreleaser release --snapshot --clean --skip=publish
+        echo ""
+        ls -1 dist/*.deb dist/*.tar.gz
+
+  release:test:deb:
+    desc: Snapshot-build the .deb and install it in a debian container
+    summary: |
+      Builds the snapshot artifacts, then installs the host-arch .deb in a
+      debian:stable-slim container to verify packaging end-to-end: the
+      binary and the pgstream-update script.
+
+      Requires goreleaser and Docker.
+    silent: true
+    cmds:
+      - task: release:dry-run
+      - |
+        set -euo pipefail
+
+        if ! command -v docker >/dev/null 2>&1; then
+          echo "docker not found"; exit 1
+        fi
+
+        HOST_ARCH=$(uname -m)
+        case "$HOST_ARCH" in
+          x86_64) DEB_ARCH=amd64 ;;
+          aarch64|arm64) DEB_ARCH=arm64 ;;
+          *) echo "unsupported host arch: $HOST_ARCH"; exit 1 ;;
+        esac
+
+        DEB=$(ls dist/pgstream_*_${DEB_ARCH}.deb 2>/dev/null | head -1)
+        if [ -z "$DEB" ]; then
+          echo "no .deb produced for ${DEB_ARCH}"; exit 1
+        fi
+        DEB_NAME=$(basename "$DEB")
+        echo "==> Built: $DEB"
+
+        echo "==> Installing in debian:stable-slim..."
+        docker run --rm \
+          -v "$PWD/dist:/dist:ro" \
+          -e DEB_NAME="$DEB_NAME" \
+          debian:stable-slim bash -euc '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends "/dist/$DEB_NAME"
+            pgstream --version
+            test -x /usr/bin/pgstream-update && echo "pgstream-update ok"
+            pgstream-update --help 2>&1 | head -1
+          '
+
+        echo "==> .deb verified."
