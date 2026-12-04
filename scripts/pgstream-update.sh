@@ -7,7 +7,7 @@
 # /usr/bin/pgstream-update; on a host that does not have the package yet, run
 # it straight from the repository:
 #
-#   curl -fsSL https://raw.githubusercontent.com/osiris-ratings/pgstream/main/scripts/pgstream-update.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/osiris-ratings/pgstream/baselayer/scripts/pgstream-update.sh | sudo bash
 #
 # The repository is public, so no token is needed. One is used when present
 # ($PGSTREAM_RELEASE_TOKEN, or /etc/pgstream/release-token), which lifts the
