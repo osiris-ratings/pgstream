@@ -90,3 +90,14 @@ Located in `pkg/stream/integration/`. They use testcontainers-go to spin up Post
 ## Documentation
 
 - **Simplified Technical English**: Write user-facing documentation (README, `docs/` guides, configuration reference, runbooks, CLI help and error text) in Simplified Technical English. Use one idea per sentence, short sentences, active voice, present tense, and the same term for a concept every time. Avoid idioms, metaphors, and marketing language.
+
+## Baselayer fork releases
+
+This repository (`osiris-ratings/pgstream`) is Baselayer's fork of `xataio/pgstream`. The Go module path stays `github.com/xataio/pgstream`.
+
+- `baselayer` is the default branch and the integration branch: fork work merges there and releases are cut from it. `main` only mirrors upstream's `main`, so it can be fast-forwarded from `xataio/pgstream` and merged into `baselayer`; never commit fork work to `main`.
+
+- Versions are `v<upstream>-baselayer.<n>` (e.g. `v1.6.0-baselayer.1`). Record every fork change under `## [Unreleased]` in `CHANGELOG.md`; that section becomes the release notes.
+- `task release` stamps the changelog, commits and tags. It reads upstream's tags from the local clone (`git fetch upstream --tags`). Push the branch and that one tag: never `git push --tags`, which would send upstream's tags too.
+- `.github/workflows/release.yaml` runs GoReleaser on the tag: archives plus a `.deb` (`/usr/bin/pgstream`, `/usr/bin/pgstream-update`). `task release:dry-run` builds the same artifacts locally; `task release:test:deb` installs the `.deb` in a container.
+- Hosts upgrade with `sudo pgstream-update [--version <tag>]` (`scripts/pgstream-update.sh`). A running pgstream keeps its old binary until its supervisor restarts it.
