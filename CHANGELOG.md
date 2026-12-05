@@ -11,6 +11,8 @@ is built on, then the fork's own release number.
 
 ## [Unreleased]
 
+## [1.6.0-baselayer.2] - 2026-12-05
+
 ### Fixed
 
 - **A `CREATE TABLE ... AS` that cannot be replayed no longer leaves the target
