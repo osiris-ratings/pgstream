@@ -248,6 +248,24 @@ func TestTableDefinitionFallback(t *testing.T) {
 			want: `CREATE TABLE IF NOT EXISTS private.candidates ("root_id" uuid, "Total Count" numeric(10,2) NOT NULL)`,
 		},
 		{
+			name: "an unlogged table stays unlogged",
+			event: &wal.DDLEvent{
+				DDL:        "CREATE UNLOGGED TABLE private.candidates AS SELECT id AS root_id FROM t WHERE created_at >= $1",
+				CommandTag: "CREATE TABLE AS",
+				Objects:    []wal.DDLObject{{Type: "table", Identity: "private.candidates", Schema: "private", Columns: columns[:1], Persistence: "unlogged"}},
+			},
+			want: `CREATE UNLOGGED TABLE IF NOT EXISTS private.candidates ("root_id" uuid)`,
+		},
+		{
+			name: "a permanent table is created as one",
+			event: &wal.DDLEvent{
+				DDL:        "CREATE TABLE private.candidates AS SELECT id AS root_id FROM t WHERE created_at >= $1",
+				CommandTag: "CREATE TABLE AS",
+				Objects:    []wal.DDLObject{{Type: "table", Identity: "private.candidates", Schema: "private", Columns: columns[:1], Persistence: "permanent"}},
+			},
+			want: `CREATE TABLE IF NOT EXISTS private.candidates ("root_id" uuid)`,
+		},
+		{
 			name: "select into, with an identity postgres quoted",
 			event: &wal.DDLEvent{
 				DDL:        `SELECT id AS root_id INTO "My Schema"."Candidates" FROM t`,
