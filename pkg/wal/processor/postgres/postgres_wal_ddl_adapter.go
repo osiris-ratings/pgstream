@@ -72,11 +72,11 @@ func tableDefinitionFallback(e *wal.DDLEvent) string {
 	}
 	// The identity is pg_identify_object() output: schema qualified, and
 	// quoted where it has to be.
-	create := "CREATE TABLE"
+	persistence := ""
 	if table.IsUnlogged() {
-		create = "CREATE UNLOGGED TABLE"
+		persistence = "UNLOGGED "
 	}
-	return create + " IF NOT EXISTS " + table.Identity + " (" + strings.Join(cols, ", ") + ")"
+	return "CREATE " + persistence + "TABLE IF NOT EXISTS " + table.Identity + " (" + strings.Join(cols, ", ") + ")"
 }
 
 func (a *ddlAdapter) newDDLQuery(schema, table, sql string) *query {
