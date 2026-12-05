@@ -27,6 +27,18 @@ type DDLObject struct {
 	PgstreamID        string      `json:"pgstream_id,omitempty"`
 	Columns           []DDLColumn `json:"columns,omitempty"`
 	PrimaryKeyColumns []string    `json:"primary_key_columns,omitempty"`
+	// Persistence is "permanent", "unlogged" or "temporary" for a table, and
+	// empty for other objects and for events from a source whose pgstream
+	// migrations predate the field.
+	Persistence string `json:"persistence,omitempty"`
+}
+
+// PersistenceUnlogged is the DDLObject persistence of an unlogged table.
+const PersistenceUnlogged = "unlogged"
+
+// IsUnlogged reports whether the object is an unlogged table.
+func (e *DDLObject) IsUnlogged() bool {
+	return e.Persistence == PersistenceUnlogged
 }
 
 // DDLColumn represents a column in a DDL event

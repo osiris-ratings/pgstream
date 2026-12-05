@@ -49,6 +49,8 @@ func (a *ddlAdapter) walDataToQueries(ctx context.Context, d *wal.Data) ([]*quer
 // have. When it cannot be replayed the definition still can, so the table
 // exists for the statements that follow it and for the rows replicated into
 // it. The columns of such a table have no defaults or constraints to carry.
+// The table is unlogged when the event says the source's is; an event from a
+// source that does not report persistence gives a permanent table.
 func tableDefinitionFallback(e *wal.DDLEvent) string {
 	if e.CommandTag != tagCreateTableAs && e.CommandTag != tagSelectInto {
 		return ""
@@ -70,7 +72,11 @@ func tableDefinitionFallback(e *wal.DDLEvent) string {
 	}
 	// The identity is pg_identify_object() output: schema qualified, and
 	// quoted where it has to be.
-	return "CREATE TABLE IF NOT EXISTS " + table.Identity + " (" + strings.Join(cols, ", ") + ")"
+	create := "CREATE TABLE"
+	if table.IsUnlogged() {
+		create = "CREATE UNLOGGED TABLE"
+	}
+	return create + " IF NOT EXISTS " + table.Identity + " (" + strings.Join(cols, ", ") + ")"
 }
 
 func (a *ddlAdapter) newDDLQuery(schema, table, sql string) *query {

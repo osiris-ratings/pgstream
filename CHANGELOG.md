@@ -24,6 +24,11 @@ is built on, then the fork's own release number.
   `SELECT ... INTO`. The table then holds only the rows replicated into it
   afterwards: the rows the statement itself wrote reach the target before the
   table does, and are still dropped and counted.
+- **A table created that way is unlogged when the source's is.** The DDL event
+  did not say, so the table was always created permanent. The event's table
+  metadata now carries `persistence`. It comes from a new migration on the
+  source, applied by `pgstream init`; until that has run, events lack the
+  field and the table is created permanent as before.
 
 ## [1.6.0-baselayer.1] - 2026-12-04
 

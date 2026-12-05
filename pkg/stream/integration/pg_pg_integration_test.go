@@ -520,6 +520,30 @@ func Test_PostgresToPostgres_CreateTableAsWithParameters(t *testing.T) {
 
 	columns := getInformationSchemaColumns(t, ctx, targetConn, tableName)
 	require.Len(t, columns, 2)
+
+	// An unlogged table is created unlogged, and a permanent one permanent.
+	unloggedName := tableName + "_u"
+	defer execQueryWithURL(t, ctx, targetPGURL, fmt.Sprintf("drop table if exists public.%s", unloggedName))
+	defer execQuery(t, ctx, fmt.Sprintf("drop table if exists public.%s", unloggedName))
+	_, err = sourceConn.Exec(ctx, fmt.Sprintf(
+		"create unlogged table public.%s as select g as id from generate_series(1, 5) g where g >= $1",
+		unloggedName), 3)
+	require.NoError(t, err)
+
+	persistence := func(table string) (string, error) {
+		var p string
+		err := targetConn.QueryRow(ctx, []any{&p},
+			"select relpersistence::text from pg_class where oid = to_regclass($1)", "public."+table)
+		return p, err
+	}
+	require.Eventually(t, func() bool {
+		p, err := persistence(unloggedName)
+		return err == nil && p == "u"
+	}, 20*time.Second, 200*time.Millisecond, "expected the unlogged table to be unlogged on the target")
+
+	p, err := persistence(tableName)
+	require.NoError(t, err)
+	require.Equal(t, "p", p, "expected the permanent table to be permanent on the target")
 }
 
 func Test_PostgresToPostgres_IdentityColumns(t *testing.T) {
