@@ -168,7 +168,11 @@ func (w *BatchWriter) sendBatch(ctx context.Context, b *batch.Batch[*walMessage]
 						})
 						continue
 					}
-					if err := w.execDDLQuery(ctx, q); err != nil {
+					err := w.execDDLQuery(ctx, q)
+					if err != nil && w.replayDDLFallback(ctx, q, err) {
+						err = nil
+					}
+					if err != nil {
 						w.logger.Error(err, "running DDL query", loglib.Fields{"query_sql": q.sql, "query_args": q.args})
 						if !w.isInternalError(err) {
 							if w.strictMode {
@@ -253,6 +257,32 @@ func (w *BatchWriter) execDDLQuery(ctx context.Context, q *query) error {
 	}
 
 	return err
+}
+
+// replayDDLFallback replays the fallback of a DDL query that failed with
+// cause, and reports whether the fallback applied. Failures the writer stops
+// on, and objects that already exist, are left to the caller.
+func (w *BatchWriter) replayDDLFallback(ctx context.Context, q *query, cause error) bool {
+	if q.fallbackSQL == "" || w.isInternalError(cause) {
+		return false
+	}
+	var errAlreadyExists *pglib.ErrRelationAlreadyExists
+	if errors.As(cause, &errAlreadyExists) {
+		return false
+	}
+
+	fallback := &query{schema: q.schema, table: q.table, sql: q.fallbackSQL, isDDL: true}
+	if err := w.execDDLQuery(ctx, fallback); err != nil {
+		w.logger.Error(err, "running DDL fallback query", loglib.Fields{"query_sql": fallback.sql})
+		return false
+	}
+	w.logger.Warn(cause, "DDL could not be replayed as written, created the table from its columns instead; it holds only the rows replicated into it", loglib.Fields{
+		"schema":       q.schema,
+		"table":        q.table,
+		"query_sql":    q.sql,
+		"fallback_sql": fallback.sql,
+	})
+	return true
 }
 
 func (w *BatchWriter) execDDLQueryOutsideTx(ctx context.Context, q *query) error {

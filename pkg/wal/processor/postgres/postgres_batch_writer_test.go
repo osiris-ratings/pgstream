@@ -1367,6 +1367,109 @@ func TestBatchWriter_sendBatch_ddlOncePerTransaction(t *testing.T) {
 	}
 }
 
+// A CREATE TABLE AS that cannot be replayed as written, here for the bind
+// parameter its text still holds, is replayed as the table's definition: the
+// statements that follow it need the table.
+func TestBatchWriter_sendBatch_ddlFallback(t *testing.T) {
+	t.Parallel()
+
+	const ctas = "CREATE TABLE t AS SELECT id FROM s WHERE created_at >= $1"
+	const definition = `CREATE TABLE IF NOT EXISTS public.t ("id" integer)`
+
+	errNoParameter := &pglib.ErrRelationDoesNotExist{Details: "there is no parameter $1"}
+	errAlreadyExists := &pglib.ErrRelationAlreadyExists{Details: `relation "t" already exists`}
+
+	tests := []struct {
+		name     string
+		fallback string
+		// errs fails the statement with the given text
+		errs map[string]error
+
+		wantReplays []string
+		wantDropped uint64
+	}{
+		{
+			name:        "a statement that replays needs no fallback",
+			fallback:    definition,
+			wantReplays: []string{ctas},
+		},
+		{
+			name:        "a statement that fails is replayed as its fallback",
+			fallback:    definition,
+			errs:        map[string]error{ctas: errNoParameter},
+			wantReplays: []string{ctas, definition},
+		},
+		{
+			name:        "a statement without a fallback is dropped",
+			errs:        map[string]error{ctas: errNoParameter},
+			wantReplays: []string{ctas},
+			wantDropped: 1,
+		},
+		{
+			name:        "a statement whose fallback fails too is dropped",
+			fallback:    definition,
+			errs:        map[string]error{ctas: errNoParameter, definition: errNoParameter},
+			wantReplays: []string{ctas, definition},
+			wantDropped: 1,
+		},
+		{
+			name:        "a table that already exists needs no fallback",
+			fallback:    definition,
+			errs:        map[string]error{ctas: errAlreadyExists},
+			wantReplays: []string{ctas},
+			wantDropped: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var replays []string
+			pgconn := &pgmocks.Querier{
+				ExecInTxFn: func(ctx context.Context, f func(tx pglib.Tx) error) error {
+					mockTx := pgmocks.Tx{
+						ExecFn: func(ctx context.Context, _ uint, sql string, args ...any) (pglib.CommandTag, error) {
+							if sql == prependSearchPath {
+								return pglib.CommandTag{}, nil
+							}
+							replays = append(replays, sql)
+							return pglib.CommandTag{}, tc.errs[sql]
+						},
+					}
+					return f(&mockTx)
+				},
+				CloseFn: func(ctx context.Context) error { return nil },
+			}
+
+			writer := &BatchWriter{
+				Writer: &Writer{
+					logger: loglib.NewNoopLogger(),
+					pgConn: pgconn,
+					adapter: &mockAdapter{
+						walEventToQueriesFn: func(e *wal.Event) ([]*query, error) {
+							return []*query{{schema: "public", table: "t", sql: ctas, fallbackSQL: tc.fallback, isDDL: true}}, nil
+						},
+					},
+				},
+				dmlAdapter:  mustNewDMLAdapter(t),
+				batchSender: batchmocks.NewBatchSender[*walMessage](),
+			}
+			defer writer.Close()
+
+			msg := &walMessage{
+				data:  &wal.Data{Action: "M", Prefix: "pgstream.ddl", Schema: "public", XID: 10},
+				isDDL: true,
+			}
+			err := writer.sendBatch(context.Background(), batch.NewBatch([]*walMessage{msg}, []wal.CommitPosition{testCommitPosition}))
+			require.NoError(t, err)
+
+			require.Equal(t, tc.wantReplays, replays)
+			require.Equal(t, tc.wantDropped, writer.droppedQueries.Load())
+		})
+	}
+}
+
 // A query the writer would drop must reach it: the retrier wraps every
 // transaction the writer runs, and its default policy has no bound, so an
 // error it retries is one the writer never gets to drop. That held

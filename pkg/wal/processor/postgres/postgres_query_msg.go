@@ -3,12 +3,14 @@
 package postgres
 
 type query struct {
-	schema        string
-	table         string
-	sql           string
-	columnNames   []string
-	args          []any
-	isDDL         bool
+	schema      string
+	table       string
+	sql         string
+	columnNames []string
+	args        []any
+	isDDL       bool
+	// fallbackSQL, when set on a DDL query, is replayed if sql fails.
+	fallbackSQL   string
 	needsTextCopy bool
 }
 
