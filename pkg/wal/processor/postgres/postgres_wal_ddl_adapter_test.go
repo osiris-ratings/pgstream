@@ -223,3 +223,71 @@ func TestDDLAdapter_walDataToQueries(t *testing.T) {
 		})
 	}
 }
+
+func TestTableDefinitionFallback(t *testing.T) {
+	t.Parallel()
+
+	columns := []wal.DDLColumn{
+		{Attnum: 1, Name: "root_id", Type: "uuid", Nullable: true},
+		{Attnum: 2, Name: "Total Count", Type: "numeric(10,2)", Nullable: false},
+	}
+
+	tests := []struct {
+		name  string
+		event *wal.DDLEvent
+
+		want string
+	}{
+		{
+			name: "create table as",
+			event: &wal.DDLEvent{
+				DDL:        "CREATE UNLOGGED TABLE private.candidates AS SELECT id AS root_id FROM t WHERE created_at >= $1",
+				CommandTag: "CREATE TABLE AS",
+				Objects:    []wal.DDLObject{{Type: "table", Identity: "private.candidates", Schema: "private", Columns: columns}},
+			},
+			want: `CREATE TABLE IF NOT EXISTS private.candidates ("root_id" uuid, "Total Count" numeric(10,2) NOT NULL)`,
+		},
+		{
+			name: "select into, with an identity postgres quoted",
+			event: &wal.DDLEvent{
+				DDL:        `SELECT id AS root_id INTO "My Schema"."Candidates" FROM t`,
+				CommandTag: "SELECT INTO",
+				Objects:    []wal.DDLObject{{Type: "table", Identity: `"My Schema"."Candidates"`, Schema: "My Schema", Columns: columns[:1]}},
+			},
+			want: `CREATE TABLE IF NOT EXISTS "My Schema"."Candidates" ("root_id" uuid)`,
+		},
+		{
+			name: "a plain create table has no fallback",
+			event: &wal.DDLEvent{
+				DDL:        "CREATE TABLE public.t (root_id uuid)",
+				CommandTag: "CREATE TABLE",
+				Objects:    []wal.DDLObject{{Type: "table", Identity: "public.t", Schema: "public", Columns: columns}},
+			},
+			want: "",
+		},
+		{
+			name: "no fallback without the table's columns",
+			event: &wal.DDLEvent{
+				DDL:        "CREATE TABLE public.t AS SELECT 1",
+				CommandTag: "CREATE TABLE AS",
+				Objects:    []wal.DDLObject{{Type: "table", Identity: "public.t", Schema: "public"}},
+			},
+			want: "",
+		},
+		{
+			name: "no fallback without a table object",
+			event: &wal.DDLEvent{
+				DDL:        "CREATE TABLE public.t AS SELECT 1",
+				CommandTag: "CREATE TABLE AS",
+			},
+			want: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tc.want, tableDefinitionFallback(tc.event))
+		})
+	}
+}

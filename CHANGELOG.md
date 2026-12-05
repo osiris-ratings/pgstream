@@ -11,6 +11,20 @@ is built on, then the fork's own release number.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A `CREATE TABLE ... AS` that cannot be replayed no longer leaves the target
+  without the table.** The statement is replayed from its text, and the text
+  is not always enough: sent with bind parameters it holds `$1` where the
+  source had a value, and its query may read tables the target does not have.
+  The replay failed, the statement was dropped, and so was every statement
+  that needed the table, such as the `CREATE INDEX` after it. When the replay
+  fails the table is now created from the columns the DDL event carries, and a
+  warning is logged in place of a dropped query. The same goes for
+  `SELECT ... INTO`. The table then holds only the rows replicated into it
+  afterwards: the rows the statement itself wrote reach the target before the
+  table does, and are still dropped and counted.
+
 ## [1.6.0-baselayer.1] - 2026-12-04
 
 ### Fixed

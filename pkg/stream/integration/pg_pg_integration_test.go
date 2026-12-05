@@ -464,6 +464,64 @@ func Test_PostgresToPostgres_MultiSchemaStatementReplaysOnce(t *testing.T) {
 	require.False(t, strayExists, "expected the unqualified table only in public, not in %s", schemaName)
 }
 
+// A CREATE TABLE AS sent with a bind parameter cannot be replayed as written:
+// its text holds $1 where the source had a value. The table is created on the
+// target from its columns, so that the statements after it apply.
+func Test_PostgresToPostgres_CreateTableAsWithParameters(t *testing.T) {
+	if os.Getenv("PGSTREAM_INTEGRATION_TESTS") == "" {
+		t.Skip("skipping integration test...")
+	}
+
+	cfg := &stream.Config{
+		Listener:  testPostgresListenerCfg(t),
+		Processor: testPostgresProcessorCfg(),
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	runStream(t, ctx, cfg)
+
+	tableName := fmt.Sprintf("pg2pg_ctas_%d", time.Now().UnixNano())
+	indexName := tableName + "_idx"
+	defer execQueryWithURL(t, ctx, targetPGURL, fmt.Sprintf("drop table if exists public.%s", tableName))
+	defer execQuery(t, ctx, fmt.Sprintf("drop table if exists public.%s", tableName))
+
+	sourceConn, err := pglib.NewConn(ctx, pgurl)
+	require.NoError(t, err)
+	defer sourceConn.Close(ctx)
+
+	targetConn, err := pglib.NewConn(ctx, targetPGURL)
+	require.NoError(t, err)
+	defer targetConn.Close(ctx)
+
+	_, err = sourceConn.Exec(ctx, fmt.Sprintf(
+		"create table public.%s as select g as id, 'n' || g as name from generate_series(1, 5) g where g >= $1",
+		tableName), 3)
+	require.NoError(t, err)
+	_, err = sourceConn.Exec(ctx, fmt.Sprintf("create index %s on public.%s (id)", indexName, tableName))
+	require.NoError(t, err)
+	_, err = sourceConn.Exec(ctx, fmt.Sprintf("insert into public.%s values (10, 'later')", tableName))
+	require.NoError(t, err)
+
+	// The stream is ordered, so once this row arrives the statements before
+	// it have been processed.
+	require.Eventually(t, func() bool {
+		var count int
+		err := targetConn.QueryRow(ctx, []any{&count},
+			fmt.Sprintf("select count(*) from public.%s where id = 10", tableName))
+		return err == nil && count == 1
+	}, 20*time.Second, 200*time.Millisecond, "expected the table and the row inserted after it on the target")
+
+	var indexes int
+	err = targetConn.QueryRow(ctx, []any{&indexes},
+		"select count(*) from pg_indexes where schemaname = 'public' and indexname = $1", indexName)
+	require.NoError(t, err)
+	require.Equal(t, 1, indexes, "expected the index created after the table on the target")
+
+	columns := getInformationSchemaColumns(t, ctx, targetConn, tableName)
+	require.Len(t, columns, 2)
+}
+
 func Test_PostgresToPostgres_IdentityColumns(t *testing.T) {
 	if os.Getenv("PGSTREAM_INTEGRATION_TESTS") == "" {
 		t.Skip("skipping integration test...")
