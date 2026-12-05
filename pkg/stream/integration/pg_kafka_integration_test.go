@@ -81,6 +81,7 @@ func Test_PostgresToKafka(t *testing.T) {
 					},
 				},
 				PrimaryKeyColumns: []string{"id"},
+				Persistence:       "permanent",
 			},
 			{
 				Type:     "index",
